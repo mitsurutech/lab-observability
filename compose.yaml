@@ -255,7 +255,7 @@ services:
   # image is Python with the OpenTelemetry SDK, built in the open by
   # github.com/mitsurutech/opentelemetry-python-image from the official python image.
   shop:
-    image: ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15
+    image: ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15@sha256:678d071400755bf8ee73432ec34f318dfe2b0261c8597a4f5ea9bc523c34c1b9
     user: "65532:65532"
     working_dir: /tmp
     environment:

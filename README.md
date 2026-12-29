@@ -17,7 +17,7 @@ It is one `docker-compose` file, `compose.yaml`, and it runs the same on your ow
 | `prometheus` | [`prom/prometheus:v3.13.4`](https://hub.docker.com/r/prom/prometheus) | 256 MB | collects the metrics every five seconds and answers questions in PromQL, and reads the alerting rules |
 | `grafana` | [`grafana/grafana:13.2.4`](https://hub.docker.com/r/grafana/grafana) | 512 MB | draws them, signed in as the one person using the copy and already connected to Prometheus |
 | `jaeger` | [`jaegertracing/jaeger:2.23.0`](https://hub.docker.com/r/jaegertracing/jaeger) | 256 MB | keeps a trace of every request the shop answers, in memory, and draws them on its page |
-| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | a small web service that checks orders out, its spans made by the OpenTelemetry SDK and sent to Jaeger as OTLP |
+| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15@sha256:678d071400755bf8ee73432ec34f318dfe2b0261c8597a4f5ea9bc523c34c1b9`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | a small web service that checks orders out, its spans made by the OpenTelemetry SDK and sent to Jaeger as OTLP |
 
 That is 1184 MB of limits. Idle, the first four services use roughly 280 MB, almost all of it Grafana, and Jaeger and the shop about 50 MB more; a copy is healthy within twenty seconds of starting. The first start downloads the images, Grafana's being the large one.
 

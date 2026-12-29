@@ -17,7 +17,7 @@
 | `prometheus` | [`prom/prometheus:v3.13.4`](https://hub.docker.com/r/prom/prometheus) | 256 MB | 5 秒ごとにメトリクスを集め、PromQL での問い合わせに答え、アラートルールを読み込みます |
 | `grafana` | [`grafana/grafana:13.2.4`](https://hub.docker.com/r/grafana/grafana) | 512 MB | メトリクスを描画します。コピーを使う 1 人としてログイン済みで、Prometheus にもすでに接続されています |
 | `jaeger` | [`jaegertracing/jaeger:2.23.0`](https://hub.docker.com/r/jaegertracing/jaeger) | 256 MB | ショップが答えたすべてのリクエストのトレースをメモリに保持し、自分のページに描画します |
-| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | 注文を処理する小さな Web サービスです。span は OpenTelemetry SDK が作り、OTLP で Jaeger に送ります |
+| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15@sha256:678d071400755bf8ee73432ec34f318dfe2b0261c8597a4f5ea9bc523c34c1b9`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | 注文を処理する小さな Web サービスです。span は OpenTelemetry SDK が作り、OTLP で Jaeger に送ります |
 
 制限の合計は 1184 MB です。待機中、最初の 4 つのサービスが使うのはおよそ 280 MB で、そのほとんどは Grafana です。Jaeger とショップはさらに約 50 MB を使います。コピーは起動から 20 秒以内に正常になります。初回の起動ではイメージをダウンロードします。Grafana のイメージが最も大きなものです。
 

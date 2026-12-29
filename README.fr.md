@@ -17,7 +17,7 @@ C’est un seul fichier `docker-compose`, `compose.yaml`, qui fonctionne de la m
 | `prometheus` | [`prom/prometheus:v3.13.4`](https://hub.docker.com/r/prom/prometheus) | 256 Mo | collecte les métriques toutes les cinq secondes, répond aux questions en PromQL et lit les règles d’alerte |
 | `grafana` | [`grafana/grafana:13.2.4`](https://hub.docker.com/r/grafana/grafana) | 512 Mo | les affiche, connecté en tant que la seule personne qui utilise la copie et déjà relié à Prometheus |
 | `jaeger` | [`jaegertracing/jaeger:2.23.0`](https://hub.docker.com/r/jaegertracing/jaeger) | 256 Mo | garde en mémoire une trace de chaque requête à laquelle la boutique répond et les affiche sur sa page |
-| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 Mo | un petit service web qui passe des commandes, dont les spans sont créés par le SDK OpenTelemetry et envoyés à Jaeger en OTLP |
+| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15@sha256:678d071400755bf8ee73432ec34f318dfe2b0261c8597a4f5ea9bc523c34c1b9`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 Mo | un petit service web qui passe des commandes, dont les spans sont créés par le SDK OpenTelemetry et envoyés à Jaeger en OTLP |
 
 Cela fait 1184 Mo de limites. Au repos, les quatre premiers services utilisent environ 280 Mo, presque tout pour Grafana, et Jaeger et la boutique environ 50 Mo de plus ; une copie est opérationnelle moins de vingt secondes après son démarrage. Le premier démarrage télécharge les images, celle de Grafana étant la plus volumineuse.
 
