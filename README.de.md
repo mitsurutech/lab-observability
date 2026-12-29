@@ -1,4 +1,4 @@
-# Observability-Lab mit Prometheus und Grafana und Docker Compose: eine Alerting-Regel in einer privaten Kopie schreiben
+# Observability-Lab mit Prometheus, Grafana und Jaeger und Docker Compose: Metriken, eine Alerting-Regel und OpenTelemetry-Traces in einer privaten Kopie
 
 [English](README.md) | [Français](README.fr.md) | [Español](README.es.md) | [日本語](README.ja.md) | [Deutsch](README.de.md)
 
@@ -16,10 +16,12 @@ Es besteht aus einer einzigen `docker-compose`-Datei, `compose.yaml`, und läuft
 | `exporter` | [`nginx/nginx-prometheus-exporter:1.5.3`](https://hub.docker.com/r/nginx/nginx-prometheus-exporter) | 32 MB | liest die Statusseite und veröffentlicht sie als Prometheus-Metriken, etwa `nginx_up` und `nginx_http_requests_total` |
 | `prometheus` | [`prom/prometheus:v3.13.4`](https://hub.docker.com/r/prom/prometheus) | 256 MB | sammelt die Metriken alle fünf Sekunden, beantwortet Fragen in PromQL und liest die Alerting-Regeln |
 | `grafana` | [`grafana/grafana:13.2.4`](https://hub.docker.com/r/grafana/grafana) | 512 MB | stellt sie dar, angemeldet als die eine Person, die die Kopie nutzt, und bereits mit Prometheus verbunden |
+| `jaeger` | [`jaegertracing/jaeger:2.23.0`](https://hub.docker.com/r/jaegertracing/jaeger) | 256 MB | hält von jeder Anfrage, die der Shop beantwortet, einen Trace im Speicher und stellt sie auf seiner Seite dar |
+| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | ein kleiner Webdienst, der Bestellungen abschließt; seine Spans erzeugt das OpenTelemetry-SDK und schickt sie als OTLP an Jaeger |
 
-Das sind zusammen 864 MB an Grenzen. Im Leerlauf braucht eine Kopie etwa 280 MB, fast alles davon für Grafana, und sie ist innerhalb von zwanzig Sekunden nach dem Start einsatzbereit. Beim ersten Start werden die Images heruntergeladen, das von Grafana ist das große.
+Das sind zusammen 1184 MB an Grenzen. Im Leerlauf brauchen die ersten vier Dienste etwa 280 MB, fast alles davon für Grafana, Jaeger und der Shop etwa 50 MB mehr; eine Kopie ist innerhalb von zwanzig Sekunden nach dem Start einsatzbereit. Beim ersten Start werden die Images heruntergeladen, das von Grafana ist das große.
 
-Die Images sind Programme von Drittanbietern, unverändert aus den eigenen öffentlichen Images der Projekte ausgeführt und auf eine Version festgelegt (nie `latest`), damit sich das Lab zwischen zwei Unterrichtsstunden nicht unter einer Klasse verändert. Hier wird nichts gebaut, und nichts aus diesem Repository wird darin verteilt. Die Konfiguration, die jedes braucht, schreibt sein eigener Entrypoint aus der Compose-Datei, sodass nichts weiter heruntergeladen werden muss.
+Fünf der Images sind Programme von Drittanbietern, unverändert aus den eigenen öffentlichen Images der Projekte ausgeführt und auf eine Version festgelegt (nie `latest`), damit sich das Lab zwischen zwei Unterrichtsstunden nicht unter einer Klasse verändert. Das sechste, das des Shops, ist unseres: das offizielle Python-Image mit dem OpenTelemetry-SDK, aus PyPI mit geprüften Hashes installiert und öffentlich von [opentelemetry-python-image](https://github.com/mitsurutech/opentelemetry-python-image) gebaut, weil das Lab beim Start nichts installiert. In diesem Repository wird nichts gebaut. Die Konfiguration, die jedes braucht, schreibt sein eigener Entrypoint aus der Compose-Datei, sodass nichts weiter heruntergeladen werden muss.
 
 ## Auf der Plattform verwenden
 
@@ -46,7 +48,7 @@ Sie brauchen Docker mit dem Compose-Plugin. Beim ersten Start werden die Images 
 docker compose -f compose.yaml -f local.yaml up
 ```
 
-Öffnen Sie <http://localhost:9090> für Prometheus und <http://localhost:3000> für Grafana, das keine Anmeldung braucht. Der Webserver selbst liegt auf <http://localhost:8080>.
+Öffnen Sie <http://localhost:9090> für Prometheus und <http://localhost:3000> für Grafana, das keine Anmeldung braucht. Der Webserver selbst liegt auf <http://localhost:8080>, Jaeger auf <http://localhost:16686> und der Shop auf <http://localhost:8000>.
 
 `local.yaml` veröffentlicht die Ports nur auf `127.0.0.1`, sodass das Lab von Ihrem eigenen Rechner aus erreichbar ist und von nirgendwo sonst. Beenden Sie es mit `Ctrl-C` und entfernen Sie es samt Volumes mit `docker compose -f compose.yaml -f local.yaml down -v`.
 
@@ -59,6 +61,17 @@ docker compose -f compose.yaml -f local.yaml up
 5. **Lösen Sie den Alarm aus.** `docker stop app` stoppt den Server. Der Alarm ist für die zehn Sekunden, die die Regel verlangt, pending und dann firing. Nach `docker start app` verschwindet er wieder.
 
 Die Prometheus-Konfiguration (`/etc/prometheus/prometheus.yml`), Ihre Regeln und Ihre Grafana-Dashboards liegen auf benannten Volumes und überstehen es, wenn das Lab gestoppt und wieder gestartet wird. Die Messwerte werden nicht gespeichert, ein neu gestartetes Lab beginnt also mit einem leeren Graphen. Die Konfiguration wird nur beim allerersten Start geschrieben: Wenn Sie sie ändern, setzt ein Neustart sie nicht zurück.
+
+## Traces mit Jaeger
+
+Die beiden Dienste `shop` und `jaeger` sind für das Hochschulmodul Tracing with OpenTelemetry da; Observability Basics nutzt sie nicht. Jeder Schritt einer Bestellung ist ein Span, ein Kind des Spans der Anfrage selbst, und geht im eigenen Format von OpenTelemetry, OTLP, an Jaeger.
+
+```bash
+curl -s 'http://shop:8000/checkout?order=1001'
+docker exec shop python3 last.py
+```
+
+Der erste Befehl schließt eine Bestellung ab und gibt die ID ihres Traces aus; der zweite gibt den neuesten Trace als Baum aus, zehn Spans für diese Bestellung, und der Jaeger-Link zeichnet denselben Trace. Der Code des Shops sind zwei kurze Python-Dateien in `/tmp` auf dem Dienst `shop`, aus der Compose-Datei geschrieben. Traces werden im Speicher gehalten, ein neu gestartetes Lab hat also keine. Mehr steht auf der [Handbuchseite zu diesem Lab](https://mitsurutech.co.uk/help/lab-observability).
 
 ## Für Lehrkräfte
 
@@ -82,7 +95,7 @@ Das Lab hat keinen Weg ins Internet. Daher kann nichts hineingeladen werden, der
 
 ## Das Lab prüfen
 
-`test/check.sh` startet das Lab so, wie der Runner der Plattform jeden Dienst startet (alle Capabilities entfernt, `no-new-privileges`, eine Prozessgrenze, Speichergrenzen und kein Weg ins Internet), und prüft dann aus seinem Netzwerk heraus, was diese Seite verspricht: Jeder Dienst ist einsatzbereit, Prometheus fragt den Exporter ab, eine PromQL-Abfrage antwortet, Grafana ist angemeldet und seine Datenquelle funktioniert, eine auf das Volume geschriebene Regel wird pending, dann firing und verschwindet wieder, und die Konfiguration und die Regel überstehen ein Stoppen und Starten. Es braucht Docker und läuft bei jedem Push, das ist das Abzeichen oben.
+`test/check.sh` startet das Lab so, wie der Runner der Plattform jeden Dienst startet (alle Capabilities entfernt, `no-new-privileges`, eine Prozessgrenze, Speichergrenzen und kein Weg ins Internet), und prüft dann aus seinem Netzwerk heraus, was diese Seite verspricht: Jeder Dienst ist einsatzbereit, Prometheus fragt den Exporter ab, eine PromQL-Abfrage antwortet, Grafana ist angemeldet und seine Datenquelle funktioniert, eine auf das Volume geschriebene Regel wird pending, dann firing und verschwindet wieder, die Konfiguration und die Regel überstehen ein Stoppen und Starten, und die Bestellung 1001 hinterlässt einen Trace aus zehn Spans, den `last.py` ausgibt. Es braucht Docker und läuft bei jedem Push, das ist das Abzeichen oben.
 
 ```bash
 test/check.sh
@@ -90,7 +103,7 @@ test/check.sh
 
 ## Versionen und Lizenzen
 
-[nginx](https://nginx.org) steht unter BSD-2-Clause, der [NGINX Prometheus exporter](https://github.com/nginx/nginx-prometheus-exporter) und [Prometheus](https://github.com/prometheus/prometheus) unter Apache-2.0 und [Grafana](https://github.com/grafana/grafana) unter AGPL-3.0. Sie werden unverändert aus ihren eigenen Images ausgeführt und hier nicht verteilt. Die Images sind `nginx:1.27-alpine`, `nginx/nginx-prometheus-exporter:1.5.3`, `prom/prometheus:v3.13.4` und `grafana/grafana:13.2.4`.
+[nginx](https://nginx.org) steht unter BSD-2-Clause, der [NGINX Prometheus exporter](https://github.com/nginx/nginx-prometheus-exporter), [Prometheus](https://github.com/prometheus/prometheus) und [Jaeger](https://github.com/jaegertracing/jaeger) unter Apache-2.0 und [Grafana](https://github.com/grafana/grafana) unter AGPL-3.0. Sie werden unverändert aus ihren eigenen Images ausgeführt und hier nicht verteilt. Die Images sind `nginx:1.27-alpine`, `nginx/nginx-prometheus-exporter:1.5.3`, `prom/prometheus:v3.13.4`, `grafana/grafana:13.2.4` und `jaegertracing/jaeger:2.23.0`. Das Image des Shops, `ghcr.io/mitsurutech/opentelemetry-python`, ist das offizielle Python-Image (PSF-Lizenz) mit dem [OpenTelemetry](https://github.com/open-telemetry/opentelemetry-python)-SDK (Apache-2.0); sein Repository listet jedes enthaltene Paket mit seiner Lizenz.
 
 Die Compose-Datei, die Tests und diese Dokumentation stammen von uns und fallen unter die [Lizenz](#lizenz) unten. Die Anwendungen darin behalten die Lizenzen ihrer eigenen Projekte, oben verlinkt.
 

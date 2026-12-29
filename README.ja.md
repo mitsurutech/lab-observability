@@ -1,4 +1,4 @@
-# Docker Compose で学ぶ Prometheus と Grafana のオブザーバビリティラボ：専用のコピーでアラートルールを書く
+# Docker Compose で学ぶ Prometheus、Grafana、Jaeger のオブザーバビリティラボ：専用のコピーでメトリクス、アラートルール、OpenTelemetry のトレースを扱う
 
 [English](README.md) | [Français](README.fr.md) | [Español](README.es.md) | [日本語](README.ja.md) | [Deutsch](README.de.md)
 
@@ -16,10 +16,12 @@
 | `exporter` | [`nginx/nginx-prometheus-exporter:1.5.3`](https://hub.docker.com/r/nginx/nginx-prometheus-exporter) | 32 MB | ステータスページを読み、`nginx_up` や `nginx_http_requests_total` などの Prometheus メトリクスとして公開します |
 | `prometheus` | [`prom/prometheus:v3.13.4`](https://hub.docker.com/r/prom/prometheus) | 256 MB | 5 秒ごとにメトリクスを集め、PromQL での問い合わせに答え、アラートルールを読み込みます |
 | `grafana` | [`grafana/grafana:13.2.4`](https://hub.docker.com/r/grafana/grafana) | 512 MB | メトリクスを描画します。コピーを使う 1 人としてログイン済みで、Prometheus にもすでに接続されています |
+| `jaeger` | [`jaegertracing/jaeger:2.23.0`](https://hub.docker.com/r/jaegertracing/jaeger) | 256 MB | ショップが答えたすべてのリクエストのトレースをメモリに保持し、自分のページに描画します |
+| `shop` | [`ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15`](https://github.com/mitsurutech/opentelemetry-python-image) | 64 MB | 注文を処理する小さな Web サービスです。span は OpenTelemetry SDK が作り、OTLP で Jaeger に送ります |
 
-制限の合計は 864 MB です。待機中のコピーが使うのはおよそ 280 MB で、そのほとんどは Grafana です。起動から 20 秒以内に正常になります。初回の起動ではイメージをダウンロードします。Grafana のイメージが最も大きなものです。
+制限の合計は 1184 MB です。待機中、最初の 4 つのサービスが使うのはおよそ 280 MB で、そのほとんどは Grafana です。Jaeger とショップはさらに約 50 MB を使います。コピーは起動から 20 秒以内に正常になります。初回の起動ではイメージをダウンロードします。Grafana のイメージが最も大きなものです。
 
-イメージはサードパーティ製のプログラムで、各プロジェクトが公開しているイメージを変更せずにそのまま使い、バージョンを固定しています（`latest` は使いません）。そのため、レッスンとレッスンの間でラボが変わってしまうことはありません。ここで何かをビルドすることはなく、このリポジトリの内容がイメージに含まれて配布されることもありません。各イメージに必要な設定は、compose ファイルをもとにそれぞれのエントリポイントが書き出すので、ほかにダウンロードするものはありません。
+イメージのうち 5 つはサードパーティ製のプログラムで、各プロジェクトが公開しているイメージを変更せずにそのまま使い、バージョンを固定しています（`latest` は使いません）。そのため、レッスンとレッスンの間でラボが変わってしまうことはありません。6 つ目のショップのイメージは当社のものです。ラボは起動時に何もインストールしないので、公式の Python イメージに OpenTelemetry SDK を PyPI からハッシュを確かめて入れたものを、[opentelemetry-python-image](https://github.com/mitsurutech/opentelemetry-python-image) で公開の場でビルドしています。このリポジトリでビルドするものはありません。各イメージに必要な設定は、compose ファイルをもとにそれぞれのエントリポイントが書き出すので、ほかにダウンロードするものはありません。
 
 ## プラットフォームで使う
 
@@ -46,7 +48,7 @@ Docker と Compose プラグインが必要です。初回の起動ではイメ�
 docker compose -f compose.yaml -f local.yaml up
 ```
 
-Prometheus は <http://localhost:9090>、Grafana は <http://localhost:3000> で開きます。Grafana はログイン不要です。Web サーバー自体は <http://localhost:8080> にあります。
+Prometheus は <http://localhost:9090>、Grafana は <http://localhost:3000> で開きます。Grafana はログイン不要です。Web サーバー自体は <http://localhost:8080>、Jaeger は <http://localhost:16686>、ショップは <http://localhost:8000> にあります。
 
 `local.yaml` はポートを `127.0.0.1` のみに公開するので、ラボにはお使いのコンピューターからだけアクセスでき、ほかのどこからもアクセスできません。`Ctrl-C` で停止し、ボリュームごと削除するには `docker compose -f compose.yaml -f local.yaml down -v` を実行します。
 
@@ -59,6 +61,17 @@ Prometheus は <http://localhost:9090>、Grafana は <http://localhost:3000> で
 5. **発火させる。** `docker stop app` でサーバーを止めます。アラートはルールで指定した 10 秒の間 pending になり、その後 firing になります。`docker start app` で解消します。
 
 Prometheus の設定（`/etc/prometheus/prometheus.yml`）、書いたルール、Grafana のダッシュボードは名前付きボリュームにあり、ラボを停止してもう一度起動しても残ります。測定値は保存されないため、再起動したラボのグラフは空から始まります。設定が書き込まれるのは最初の起動のときだけで、設定を変更しても、再起動で元に戻ることはありません。
+
+## Jaeger でトレースを見る
+
+`shop` と `jaeger` の 2 つのサービスは、大学向けモジュール Tracing with OpenTelemetry のためのもので、Observability Basics では使いません。注文処理の各ステップは span で、リクエスト自体の span の子として、OpenTelemetry 独自の形式である OTLP で Jaeger に送られます。
+
+```bash
+curl -s 'http://shop:8000/checkout?order=1001'
+docker exec shop python3 last.py
+```
+
+1 つ目は注文を処理してそのトレース ID を表示し、2 つ目は最新のトレースをツリーとして表示します。この注文では span は 10 個です。Jaeger のリンクでも同じトレースが描画されます。ショップのコードは `shop` サービスの `/tmp` にある短い Python ファイル 2 つで、compose ファイルから書き出されます。トレースはメモリに保持されるので、再起動したラボには残りません。詳しくは[このラボのマニュアルページ](https://mitsurutech.co.uk/help/lab-observability)を参照してください。
 
 ## 教員の方へ
 
@@ -82,7 +95,7 @@ Prometheus の設定（`/etc/prometheus/prometheus.yml`）、書いたルール�
 
 ## ラボの検証
 
-`test/check.sh` は、プラットフォームのランナーがすべてのサービスを起動するのと同じ方法（すべての capability を削除、`no-new-privileges`、プロセス数の制限、メモリの制限、インターネットへの接続なし）でラボを起動し、そのネットワークの内側から、このページが約束している内容を検証します。すべてのサービスが正常であること、Prometheus が exporter をスクレイプしていること、PromQL のクエリが応答すること、Grafana にログイン済みでデータソースが動作すること、ボリュームに書いたルールが pending、firing を経て解消されること、設定とルールが停止と起動を経ても残ることです。Docker が必要で、push のたびに実行されます。それが先頭のバッジです。
+`test/check.sh` は、プラットフォームのランナーがすべてのサービスを起動するのと同じ方法（すべての capability を削除、`no-new-privileges`、プロセス数の制限、メモリの制限、インターネットへの接続なし）でラボを起動し、そのネットワークの内側から、このページが約束している内容を検証します。すべてのサービスが正常であること、Prometheus が exporter をスクレイプしていること、PromQL のクエリが応答すること、Grafana にログイン済みでデータソースが動作すること、ボリュームに書いたルールが pending、firing を経て解消されること、設定とルールが停止と起動を経ても残ること、注文 1001 の処理で span 10 個のトレースが残り `last.py` がそれを表示することです。Docker が必要で、push のたびに実行されます。それが先頭のバッジです。
 
 ```bash
 test/check.sh
@@ -90,7 +103,7 @@ test/check.sh
 
 ## バージョンとライセンス
 
-[nginx](https://nginx.org) は BSD-2-Clause、[NGINX Prometheus exporter](https://github.com/nginx/nginx-prometheus-exporter) と [Prometheus](https://github.com/prometheus/prometheus) は Apache-2.0、[Grafana](https://github.com/grafana/grafana) は AGPL-3.0 です。いずれもそれぞれのイメージから変更せずに実行しており、ここでは配布していません。イメージは `nginx:1.27-alpine`、`nginx/nginx-prometheus-exporter:1.5.3`、`prom/prometheus:v3.13.4`、`grafana/grafana:13.2.4` です。
+[nginx](https://nginx.org) は BSD-2-Clause、[NGINX Prometheus exporter](https://github.com/nginx/nginx-prometheus-exporter)、[Prometheus](https://github.com/prometheus/prometheus)、[Jaeger](https://github.com/jaegertracing/jaeger) は Apache-2.0、[Grafana](https://github.com/grafana/grafana) は AGPL-3.0 です。いずれもそれぞれのイメージから変更せずに実行しており、ここでは配布していません。イメージは `nginx:1.27-alpine`、`nginx/nginx-prometheus-exporter:1.5.3`、`prom/prometheus:v3.13.4`、`grafana/grafana:13.2.4`、`jaegertracing/jaeger:2.23.0` です。ショップのイメージ `ghcr.io/mitsurutech/opentelemetry-python` は、公式の Python イメージ（PSF ライセンス）に [OpenTelemetry](https://github.com/open-telemetry/opentelemetry-python) SDK（Apache-2.0）を入れたもので、そのリポジトリに中のすべてのパッケージとライセンスが載っています。
 
 compose ファイル、テスト、このドキュメントは当社のもので、下の[ライセンス](#ライセンス)が適用されます。中のアプリケーションは、上にリンクした各プロジェクト自身のライセンスのままです。
 

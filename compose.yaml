@@ -23,9 +23,17 @@
 # Hand in the rule, a screenshot of it firing, and a Grafana panel showing the same signal with
 # a sentence on what a person on call would do when they saw it.
 #
+# Traces, for the module Tracing with OpenTelemetry: shop is a small web service that checks
+# orders out, and jaeger keeps a trace of every request shop answers. Each step of a checkout is a
+# span, sent to Jaeger in OpenTelemetry's own format, OTLP. curl http://shop:8000/checkout?order=1001
+# checks an order out and prints its trace id, docker exec shop python3 last.py prints the newest
+# trace as a tree, and the Jaeger link draws it. The shop's code is in /tmp on the shop service;
+# its spans are made by the OpenTelemetry SDK, which is in the shop's image.
+#
 # What is saved: the Prometheus configuration and your rules, and your Grafana dashboards, are
 # on volumes that survive stopping the lab. The measurements themselves are not, so a restarted
-# lab starts with an empty graph and fills again.
+# lab starts with an empty graph and fills again. Traces are kept in memory, so a restarted lab
+# has none.
 
 services:
   app:
@@ -185,6 +193,292 @@ services:
     labels:
       lab.title: Grafana, already signed in and connected to Prometheus
       lab.open: "3000"
+
+  # Jaeger keeps every trace the shop sends, in memory, and draws them on its page.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    user: "10001"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cat > /tmp/jaeger.yaml <<'CONF'
+        service:
+          extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+          pipelines:
+            traces:
+              receivers: [otlp]
+              exporters: [jaeger_storage_exporter]
+          telemetry:
+            metrics:
+              level: none
+        extensions:
+          healthcheckv2:
+            use_v2: true
+            http:
+              endpoint: 0.0.0.0:13133
+          jaeger_query:
+            storage:
+              traces: memstore
+            http:
+              endpoint: 0.0.0.0:16686
+          jaeger_storage:
+            backends:
+              memstore:
+                memory:
+                  max_traces: 2000
+        receivers:
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+        exporters:
+          jaeger_storage_exporter:
+            trace_storage: memstore
+        CONF
+        exec /cmd/jaeger/jaeger-linux --config /tmp/jaeger.yaml
+    expose: ["4318", "16686"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/status"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    labels:
+      lab.title: Jaeger, the traces of every request to the shop
+      lab.open: "16686"
+
+  # The shop to trace: its code is two files of ours in /tmp, written on the first start. The
+  # image is Python with the OpenTelemetry SDK, built in the open by
+  # github.com/mitsurutech/opentelemetry-python-image from the official python image.
+  shop:
+    image: ghcr.io/mitsurutech/opentelemetry-python:1.46.2-python3.12.15
+    user: "65532:65532"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cd /tmp
+        [ -f shop.py ] || cat > shop.py <<'PY'
+        """The shop: one small web service, traced with the OpenTelemetry SDK. GET /checkout?order=<number>.
+
+        Each step of a checkout is a span, a child of the request's own span, so Jaeger shows the whole
+        request as one trace. The SDK sends finished spans to Jaeger in batches, as OTLP (OpenTelemetry's
+        own protocol) over HTTP. The steps wait instead of working (time.sleep), so that the same order
+        takes about the same time every time: the waits stand for a database, a price list and a card
+        payment service that this lab does not have.
+        """
+        import json
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs, urlparse
+
+        from opentelemetry import trace
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.trace import SpanKind, Status, StatusCode
+
+        # The SDK's three parts: who is sending, where finished spans go, and the tracer that makes them.
+        provider = TracerProvider(resource=Resource.create({"service.name": "shop"}))
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint="http://jaeger:4318/v1/traces"),
+                                                       schedule_delay_millis=200))
+        trace.set_tracer_provider(provider)
+        tracer = trace.get_tracer("shop")
+
+        # Three orders: two with a few items, one with many; one card new to the payment service.
+        ORDERS = {
+            1001: {"items": ["pencil", "ruler", "rubber"], "card": "new"},
+            1002: {"items": ["pencil", "ruler", "rubber"], "card": "saved"},
+            1003: {"items": ["pencil", "ruler", "rubber", "notebook", "pen", "glue"] * 4, "card": "saved"},
+        }
+        PRICES = {"pencil": 55, "ruler": 70, "rubber": 85, "notebook": 100, "pen": 90, "glue": 120}
+
+
+        def wait(ms):
+            time.sleep(ms / 1000)
+
+
+        def checkout(number):
+            order = ORDERS.get(number)
+            if order is None:
+                raise LookupError("no order %d" % number)
+            with tracer.start_as_current_span("load basket", attributes={"items": len(order["items"])}):
+                wait(15)
+            with tracer.start_as_current_span("price basket"):
+                total = 0
+                for item in order["items"]:
+                    with tracer.start_as_current_span("price item", attributes={"item": item}):
+                        wait(10)
+                        total += PRICES[item]
+            with tracer.start_as_current_span("check stock"):
+                wait(30)
+            # A new card is checked by the payment service before it is charged; a saved one is not.
+            with tracer.start_as_current_span("charge card", kind=SpanKind.CLIENT, attributes={"card": order["card"]}):
+                wait(250 if order["card"] == "new" else 40)
+            with tracer.start_as_current_span("save order"):
+                wait(20)
+            with tracer.start_as_current_span("send receipt"):
+                wait(10)
+            return total
+
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlparse(self.path)
+                if url.path == "/health":
+                    return self.reply(200, {"ok": True})
+                if url.path != "/checkout":
+                    return self.reply(404, {"error": "not found"})
+                try:
+                    number = int(parse_qs(url.query).get("order", ["0"])[0])
+                except ValueError:
+                    number = 0
+                with tracer.start_as_current_span("GET /checkout", kind=SpanKind.SERVER, attributes={"order": number}) as root:
+                    try:
+                        total = checkout(number)
+                        status, body = 200, {"order": number, "total": total}
+                    except LookupError as error:
+                        root.set_status(Status(StatusCode.ERROR, str(error)))
+                        status, body = 404, {"order": number, "error": str(error)}
+                    root.set_attribute("http.response.status_code", status)
+                    body["trace"] = format(root.get_span_context().trace_id, "032x")
+                self.reply(status, body)
+
+            def reply(self, status, body):
+                data = (json.dumps(body) + "\n").encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+
+        ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+        PY
+        [ -f last.py ] || cat > last.py <<'PY'
+        """Prints a trace from Jaeger as a tree: each span under its parent, when it started and how long it took.
+
+            python3 last.py              the newest trace of the shop
+            python3 last.py <trace id>   that trace
+            python3 last.py --spans      the newest trace's spans as Jaeger returned them, one per line
+
+        It asks Jaeger's own API (version 3), which answers in OTLP's JSON, the format the shop sent.
+        """
+        import json
+        import sys
+        import time
+        import urllib.error
+        import urllib.request
+        from datetime import datetime, timezone
+
+        JAEGER = "http://jaeger:16686/api/v3"
+        KIND = {1: "internal", 2: "server", 3: "client", 4: "producer", 5: "consumer"}
+
+
+        def fetch(path):
+            with urllib.request.urlopen(JAEGER + path, timeout=5) as answer:
+                result = json.load(answer)["result"]
+            return [span for resource in result.get("resourceSpans", [])
+                    for scope in resource.get("scopeSpans", []) for span in scope.get("spans", [])]
+
+
+        def stamp(seconds):
+            return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+        def newest():
+            now = time.time()
+            spans = fetch("/traces?query.service_name=shop&query.search_depth=50&query.start_time_min=%s"
+                          "&query.start_time_max=%s" % (stamp(now - 3600), stamp(now + 60)))
+            roots = [s for s in spans if not s.get("parentSpanId")]
+            if not roots:
+                sys.exit("no trace yet: check an order out first, with curl http://shop:8000/checkout?order=1001")
+            trace = max(roots, key=lambda s: int(s["startTimeUnixNano"]))["traceId"]
+            return [s for s in spans if s["traceId"] == trace]
+
+
+        def ms(nanos):
+            return round(nanos / 1e6)
+
+
+        def show(spans):
+            root = next(s for s in spans if not s.get("parentSpanId"))
+            zero = int(root["startTimeUnixNano"])
+            took = lambda s: int(s["endTimeUnixNano"]) - int(s["startTimeUnixNano"])
+            print("trace %s, %d span%s, %d ms" % (root["traceId"], len(spans), "" if len(spans) == 1 else "s", ms(took(root))))
+            print("%-34s %-9s %8s %8s" % ("span", "kind", "start", "took"))
+
+            def line(label, kind, start, nanos):
+                print("%-34s %-9s %5d ms %5d ms" % (label, kind, ms(start - zero), ms(nanos)))
+
+            def walk(span, depth):
+                error = " ERROR" if span.get("status", {}).get("code") == 2 else ""
+                line("  " * depth + span["name"] + error, KIND.get(span.get("kind"), "?"),
+                     int(span["startTimeUnixNano"]), took(span))
+                children = sorted((s for s in spans if s.get("parentSpanId") == span["spanId"]),
+                                  key=lambda s: int(s["startTimeUnixNano"]))
+                i = 0
+                while i < len(children):
+                    same = [children[i]]
+                    while i + len(same) < len(children) and children[i + len(same)]["name"] == children[i]["name"]:
+                        same.append(children[i + len(same)])
+                    if len(same) > 3:
+                        # A long run of one step is folded into one line, so the tree stays readable.
+                        end = max(int(s["endTimeUnixNano"]) for s in same)
+                        start = int(same[0]["startTimeUnixNano"])
+                        line("  " * (depth + 1) + "%s x%d" % (same[0]["name"], len(same)),
+                             KIND.get(same[0].get("kind"), "?"), start, end - start)
+                    else:
+                        for child in same:
+                            walk(child, depth + 1)
+                    i += len(same)
+
+            walk(root, 0)
+
+
+        def main(args):
+            if args[:1] == ["--spans"]:
+                for s in newest():
+                    print(json.dumps({key: s[key] for key in ("name", "spanId", "parentSpanId", "startTimeUnixNano",
+                                                              "endTimeUnixNano") if key in s}))
+            elif args:
+                try:
+                    show(fetch("/traces/" + args[0]))
+                except urllib.error.HTTPError:
+                    sys.exit("Jaeger has no trace " + args[0])
+            else:
+                show(newest())
+
+
+        main(sys.argv[1:])
+        PY
+        exec python3 shop.py
+    expose: ["8000"]
+    depends_on:
+      jaeger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 64M
 
 volumes:
   promconf:

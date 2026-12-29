@@ -53,6 +53,16 @@ until_ok '[ "$(state)" = firing ]'
 docker start "$(box app)" >/dev/null
 until_ok '[ "$(state)" = none ]'
 
+echo "- a checkout leaves a trace in Jaeger, and last.py prints it as a tree of ten spans"
+out=$(probe "curl -fs 'http://shop:8000/checkout?order=1001'")
+echo "$out" | grep -Eq '^\{"order": 1001, "total": 210, "trace": "[0-9a-f]{32}"\}$' || { echo "checkout said: $out" >&2; exit 1; }
+id=$(echo "$out" | sed -n 's/.*"trace": "\([0-9a-f]*\)".*/\1/p')
+until_ok 'docker exec "$(box shop)" python3 last.py | head -1 | grep -Eq "^trace $id, 10 spans, [0-9]+ ms$"'
+tree=$(docker exec "$(box shop)" python3 last.py)
+for want in "GET /checkout" "  load basket" "  price basket" "    price item" "  check stock" "  charge card" "  save order" "  send receipt"; do
+  echo "$tree" | grep -q "^$want " || { echo "missing span '$want' in: $tree" >&2; exit 1; }
+done
+
 echo "- the configuration and the rule survive a stop and a start, and the config is not written back"
 docker exec "$(box prometheus)" sh -c 'echo "# edited by a student" >> /etc/prometheus/prometheus.yml'
 docker stop "$(box prometheus)" "$(box grafana)" >/dev/null
